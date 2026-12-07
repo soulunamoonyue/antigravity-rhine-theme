@@ -236,14 +236,16 @@
     var spell = function (host, value, cls) {
       var glyphs = Array.from(value);
       host.textContent = '';
+      var frag = doc.createDocumentFragment();
       var spans = glyphs.map(function (glyph, i) {
         var span = doc.createElement('span');
         span.className = glyph === ' ' ? (cls + ' ' + cls + '--sp') : cls;
         span.style.setProperty('--i', String(i));
         span.textContent = glyph === ' ' ? '\u00a0' : glyph;
-        host.append(span);
+        frag.appendChild(span);
         return span;
       });
+      host.appendChild(frag);
       host.style.setProperty('--n', String(glyphs.length));
       return spans;
     };
@@ -261,6 +263,11 @@
 
     var clock = $('.rl-clock');
     var pct = $('.rl-pct');
+    var barEl = $('.rl-bar');
+    var progBarEl = $('.rl-prog-bar');
+    var lastP = '';
+    var lastQ = '';
+    var lastPctText = '';
     var pad = function (n, w) { return String(n).padStart(w || 2, '0'); };
     var renderClock = function () {
       var d = new Date();
@@ -269,13 +276,115 @@
     renderClock();
 
     doc.body.append(root);
-    if (typeof H.onStart === 'function') { try { H.onStart(); } catch (_) {} }
 
     var started = false, leaving = false, destroyed = false;
+    var leaveScheduled = false;
+    var beforeLeaveNotified = false;
+    var hostReady = !H.waitForHostReady;
+    var waitingForHost = false;
+    var maxHostWaitMs = Number(H.maxHostWaitMs) > 0 ? Number(H.maxHostWaitMs) : 2500;
+    var hostStartReady = !H.waitForHostStart;
+    var waitingForHostStart = false;
+    var maxHostStartWaitMs = Number(H.maxHostStartWaitMs) > 0 ? Number(H.maxHostStartWaitMs) : 3100;
     var t0 = 0, frame = 0, exitFrame = 0, leaveAt = 0;
     var meters = [0, 0];
     var timers = [];
+    var bakedFieldCanvas = null;
+    var preppedDecode = null;
     var later = function (fn, ms) { timers.push(setTimeout(fn, ms)); };
+
+    function notifyBeforeLeave() {
+      if (beforeLeaveNotified || destroyed) return;
+      beforeLeaveNotified = true;
+      if (typeof H.onBeforeLeave === 'function') {
+        try { H.onBeforeLeave(); } catch (_) {}
+      }
+    }
+
+    function bakeFieldCanvas(img) {
+      try {
+        var field = $('.rl-field');
+        if (!field || !img || !img.naturalWidth || !img.naturalHeight) return;
+        var dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        var vw = Math.max(320, window.innerWidth || 1280);
+        var vh = Math.max(240, window.innerHeight || 720);
+        var targetW = Math.min(img.naturalWidth, Math.ceil(vw * 0.74 * dpr));
+        var targetH = Math.min(img.naturalHeight, Math.ceil(vh * dpr));
+        if (targetW < 64 || targetH < 64) return;
+        var canvas = doc.createElement('canvas');
+        canvas.className = 'rl-field-canvas';
+        canvas.width = targetW;
+        canvas.height = targetH;
+        var ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        // Exact equivalent of CSS `right center / cover no-repeat`
+        var scale = Math.max(targetW / img.naturalWidth, targetH / img.naturalHeight);
+        var drawW = img.naturalWidth * scale;
+        var drawH = img.naturalHeight * scale;
+        var dx = targetW - drawW;
+        var dy = (targetH - drawH) * 0.5;
+        ctx.drawImage(img, dx, dy, drawW, drawH);
+        // Bake `-webkit-mask-image: linear-gradient(to right, transparent, #000 38%)`
+        ctx.globalCompositeOperation = 'destination-in';
+        var grad = ctx.createLinearGradient(0, 0, targetW, 0);
+        grad.addColorStop(0, 'rgba(0,0,0,0)');
+        grad.addColorStop(0.38, 'rgba(0,0,0,1)');
+        grad.addColorStop(1, 'rgba(0,0,0,1)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, targetW, targetH);
+        ctx.globalCompositeOperation = 'source-over';
+        field.textContent = '';
+        field.appendChild(canvas);
+        field.classList.add('has-baked-field');
+        bakedFieldCanvas = canvas;
+      } catch (_) {}
+    }
+
+    function preloadNeededImages(cb) {
+      var items = [];
+      if (A.images) {
+        var bars = dark ? A.images.barsDark : A.images.barsLight;
+        if (bars) items.push({ src: bars, isBars: true });
+        if (A.images.specimen) items.push({ src: A.images.specimen, isBars: false });
+      }
+      if (!items.length || typeof Image !== 'function') {
+        cb();
+        return;
+      }
+      var settled = false;
+      var remaining = items.length;
+      var finish = function () {
+        if (settled || destroyed) return;
+        settled = true;
+        cb();
+      };
+      var oneDone = function (item, img) {
+        if (!destroyed && item.isBars && img) {
+          bakeFieldCanvas(img);
+        }
+        remaining -= 1;
+        if (remaining <= 0) finish();
+      };
+      later(finish, 360);
+      items.forEach(function (item) {
+        try {
+          var img = new Image();
+          img.decoding = 'async';
+          img.src = item.src;
+          var done = function () { oneDone(item, img); };
+          if (typeof img.decode === 'function') {
+            img.decode().then(done, done);
+          } else if (img.complete) {
+            done();
+          } else {
+            img.onload = done;
+            img.onerror = done;
+          }
+        } catch (_) {
+          oneDone(item, null);
+        }
+      });
+    }
     var easeInOut = function (x) { return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2; };
     var along = function (stops, ms) {
       if (ms <= stops[0][0]) return stops[0][1];
@@ -295,7 +404,8 @@
       var next = prng(ACCESS_TO + Date.now());
       var begin = performance.now();
       var settleAt = spans.map(function (_, i) { return (100 + i * 18 + (next() % 80)) * speed; });
-      scramble = { spans: spans, begin: begin, settleAt: settleAt, next: next, flickAt: 0 };
+      var rawState = new Uint8Array(spans.length);
+      scramble = { spans: spans, begin: begin, settleAt: settleAt, next: next, flickAt: 0, rawState: rawState };
     }
     function stepScramble(now) {
       if (!scramble) return;
@@ -303,17 +413,28 @@
       var flick = now >= scramble.flickAt;
       if (flick) scramble.flickAt = now + 45;
       var pending = 0;
-      scramble.spans.forEach(function (span, i) {
+      var spans = scramble.spans;
+      var settleAt = scramble.settleAt;
+      var rawState = scramble.rawState;
+      for (var i = 0; i < spans.length; i++) {
         var target = ACCESS_TO[i];
-        if (target === ' ') return;
-        if (elapsed >= scramble.settleAt[i]) {
-          if (span.textContent !== target) { span.textContent = target; span.classList.remove('is-raw'); }
+        if (target === ' ') continue;
+        var span = spans[i];
+        if (elapsed >= settleAt[i]) {
+          if (rawState[i] !== 2) {
+            rawState[i] = 2;
+            if (span.textContent !== target) span.textContent = target;
+            span.classList.remove('is-raw');
+          }
         } else {
           pending++;
           if (flick) span.textContent = GLYPHS[scramble.next() % GLYPHS.length];
-          span.classList.add('is-raw');
+          if (rawState[i] !== 1) {
+            rawState[i] = 1;
+            span.classList.add('is-raw');
+          }
         }
-      });
+      }
       if (pending === 0) scramble = null;
     }
 
@@ -333,9 +454,21 @@
       } else {
         meters = [p, q];
       }
-      root.style.setProperty('--rl-p', p.toFixed(4));
-      root.style.setProperty('--rl-q', q.toFixed(4));
-      pct.textContent = pad(Math.round(p * 100), 3);
+      var pStr = (Math.round(p * 500) / 500).toFixed(3);
+      var qStr = (Math.round(q * 500) / 500).toFixed(3);
+      var pctStr = pad(Math.round(p * 100), 3);
+      if (pStr !== lastP) {
+        lastP = pStr;
+        if (progBarEl) progBarEl.style.setProperty('--rl-p', pStr);
+      }
+      if (qStr !== lastQ) {
+        lastQ = qStr;
+        if (barEl) barEl.style.setProperty('--rl-q', qStr);
+      }
+      if (pctStr !== lastPctText) {
+        lastPctText = pctStr;
+        pct.textContent = pctStr;
+      }
       stepScramble(now);
       frame = requestAnimationFrame(tick);
     }
@@ -355,9 +488,8 @@
       }
     }
 
-    function leave() {
-      if (leaving || destroyed) return;
-      leaving = true;
+    function runLeaveNow() {
+      if (destroyed) return;
       leaveAt = performance.now();
       if (!reduced && EXITS[exitName] && EXITS[exitName].run) {
         try { EXITS[exitName].run(); } catch (_) { root.dataset.exit = 'fade'; }
@@ -366,25 +498,95 @@
       later(destroy, exitMs + 60);
     }
 
-    function decodeExit() {
+    function leave() {
+      if (leaving || destroyed) return;
+      leaving = true;
+      waitingForHost = false;
+      notifyBeforeLeave();
+      runLeaveNow();
+    }
+
+    function tryScheduledLeave() {
+      if (leaving || destroyed || leaveScheduled) return;
+      leaveScheduled = true;
+      if (hostReady) {
+        leave();
+        return;
+      }
+      notifyBeforeLeave();
+      waitingForHost = true;
+      later(function () {
+        if (waitingForHost && !leaving && !destroyed) {
+          waitingForHost = false;
+          leave();
+        }
+      }, maxHostWaitMs);
+    }
+
+    function setHostReady() {
+      hostReady = true;
+      if (waitingForHost && !leaving && !destroyed) {
+        waitingForHost = false;
+        leave();
+      }
+    }
+
+    function buildDecodePrep() {
+      var width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
+      var ratio = Math.min(devicePixelRatio || 1, 1.25);
+      var style = getComputedStyle(root);
+      var bg = style.getPropertyValue('--rl-bg').trim() || (dark ? '#151517' : '#edece8');
+      var ink = style.getPropertyValue('--rl-ink').trim() || (dark ? '#ecebe7' : '#141414');
+      var acc = style.getPropertyValue('--rl-accent').trim() || accent;
+      var glyphs = '0123456789ABCDEF<>/{}[]=+*#';
+
+      // Target ~2,600 cells so even full beat-shuffle frames stay under 4ms on 2K/4K displays
+      var cellScale = Math.max(1, Math.sqrt((width * height) / (1152 * 720)));
+      var cellW = Math.round(16 * cellScale);
+      var cellH = Math.round(20 * cellScale);
+      var cellPxW = Math.max(8, Math.round(cellW * ratio));
+      var cellPxH = Math.max(10, Math.round(cellH * ratio));
+      var canvasW = Math.round(width * ratio);
+      var canvasH = Math.round(height * ratio);
+      var cols = Math.ceil(canvasW / cellPxW);
+      var rows = Math.ceil(canvasH / cellPxH);
+      var count = cols * rows;
+      var fontPx = Math.max(9, Math.round(11.5 * cellScale * ratio));
+
       var canvas = doc.createElement('canvas');
       canvas.className = 'rl-decode';
-      root.append(canvas);
-      var width = innerWidth, height = innerHeight, ratio = devicePixelRatio || 1;
-      canvas.width = Math.round(width * ratio);
-      canvas.height = Math.round(height * ratio);
+      canvas.width = canvasW;
+      canvas.height = canvasH;
+      canvas.style.opacity = '0';
       var ctx = canvas.getContext('2d');
-      if (!ctx) throw new Error('no 2d ctx');
-      ctx.scale(ratio, ratio);
-      ctx.font = '500 11px "Cascadia Mono", Consolas, monospace';
-      ctx.textBaseline = 'middle';
-      ctx.textAlign = 'center';
-      var style = getComputedStyle(root);
-      var bg = style.getPropertyValue('--rl-bg').trim();
-      var ink = style.getPropertyValue('--rl-ink').trim();
-      var acc = style.getPropertyValue('--rl-accent').trim();
-      var glyphs = '0123456789ABCDEF<>/{}[]=+*#';
-      var cols = Math.ceil(width / 14), rows = Math.ceil(height / 18), count = cols * rows;
+      if (!ctx) return null;
+      // Touch the 2D surface once so GPU backing store allocates during pre-warm, not exit
+      ctx.clearRect(0, 0, 1, 1);
+
+      // Pre-render 27 glyphs x 3 style rows at exact integer backing-store pixels (1:1 GPU blit)
+      var atlas = doc.createElement('canvas');
+      atlas.width = cellPxW * glyphs.length;
+      atlas.height = cellPxH * 3;
+      var actx = atlas.getContext('2d');
+      if (actx) {
+        actx.font = '500 ' + fontPx + 'px "Cascadia Mono", Consolas, monospace';
+        actx.textBaseline = 'middle';
+        actx.textAlign = 'center';
+        var styles = [
+          { color: ink, alpha: 0.55 },
+          { color: acc, alpha: 0.85 },
+          { color: acc, alpha: 1.0 },
+        ];
+        for (var sIdx = 0; sIdx < styles.length; sIdx++) {
+          actx.fillStyle = styles[sIdx].color;
+          actx.globalAlpha = styles[sIdx].alpha;
+          var gy = sIdx * cellPxH + cellPxH * 0.5;
+          for (var gIdx = 0; gIdx < glyphs.length; gIdx++) {
+            actx.fillText(glyphs[gIdx], gIdx * cellPxW + cellPxW * 0.5, gy);
+          }
+        }
+      }
+
       var encodeAt = new Float32Array(count), clearAt = new Float32Array(count), seeds = new Float32Array(count);
       for (var r = 0; r < rows; r++) {
         for (var c = 0; c < cols; c++) {
@@ -395,33 +597,192 @@
           seeds[i] = Math.random();
         }
       }
+      root.append(canvas);
+      return {
+        width: width,
+        height: height,
+        ratio: ratio,
+        canvas: canvas,
+        ctx: ctx,
+        canvasW: canvasW,
+        canvasH: canvasH,
+        bg: bg,
+        glyphs: glyphs,
+        glyphCount: glyphs.length,
+        cellPxW: cellPxW,
+        cellPxH: cellPxH,
+        cols: cols,
+        rows: rows,
+        count: count,
+        atlas: atlas,
+        actx: actx,
+        encodeAt: encodeAt,
+        clearAt: clearAt,
+        seeds: seeds,
+      };
+    }
+
+    function prepareDecodeExit() {
+      if (destroyed || reduced || exitName !== 'decode' || preppedDecode) return;
+      try { preppedDecode = buildDecodePrep(); } catch (_) { preppedDecode = null; }
+    }
+
+    function decodeExit() {
+      var ratio = Math.min(devicePixelRatio || 1, 1.25);
+      var prep = preppedDecode;
+      if (prep && (prep.width !== innerWidth || prep.height !== innerHeight || prep.ratio !== ratio)) {
+        try { prep.canvas.remove(); } catch (_) {}
+        prep = null;
+        preppedDecode = null;
+      }
+      if (!prep) {
+        prep = buildDecodePrep();
+      }
+      if (!prep) throw new Error('no 2d ctx');
+      preppedDecode = null;
+
+      var canvas = prep.canvas;
+      var ctx = prep.ctx;
+      var canvasW = prep.canvasW, canvasH = prep.canvasH;
+      var bg = prep.bg, glyphCount = prep.glyphCount;
+      var cellPxW = prep.cellPxW, cellPxH = prep.cellPxH;
+      var cols = prep.cols, rows = prep.rows, count = prep.count;
+      var atlas = prep.atlas, actx = prep.actx;
+      var encodeAt = prep.encodeAt, clearAt = prep.clearAt, seeds = prep.seeds;
+      var cellState = new Uint8Array(count); // 0=pending, 1=active, 2=cleared
+      var cellEdge = new Uint8Array(count);  // 0=normal, 1=hot edge
+
+      canvas.style.opacity = '1';
+
       var hash = function (seed, beat) {
         var val = (Math.floor(seed * 0xffffffff) ^ Math.imul(beat + 1, 0x9e3779b9)) >>> 0;
         val = Math.imul(val ^ (val >>> 16), 0x45d9f3b);
         return (val ^ (val >>> 16)) >>> 0;
       };
-      var start = performance.now(), hidden = false;
+      var drawSingleCell = function (idx, c, r, beat, edge) {
+        var dx = c * cellPxW, dy = r * cellPxH;
+        ctx.fillRect(dx, dy, cellPxW, cellPxH);
+        if (actx) {
+          var styleRow = edge ? 2 : seeds[idx] < 0.06 ? 1 : 0;
+          var glyphIdx = hash(seeds[idx], beat) % glyphCount;
+          ctx.drawImage(
+            atlas,
+            glyphIdx * cellPxW, styleRow * cellPxH, cellPxW, cellPxH,
+            dx, dy, cellPxW, cellPxH
+          );
+        }
+      };
+
+      var start = performance.now(), hidden = false, lastDraw = 0, lastBeat = -1;
       function draw(now) {
         if (destroyed) { cancelAnimationFrame(exitFrame); return; }
         var t = now - start;
-        ctx.clearRect(0, 0, width, height);
-        if (t >= 300 && !hidden) {
+        if (t >= 1100) {
+          ctx.clearRect(0, 0, canvasW, canvasH);
+          return;
+        }
+        // Cap canvas redraws to ~120fps so 240Hz displays stay silky without excess GPU work
+        if (lastDraw && (now - lastDraw) < 8.0) {
+          exitFrame = requestAnimationFrame(draw);
+          return;
+        }
+        lastDraw = now;
+
+        var beat = Math.floor(t / 70);
+        var beatChanged = beat !== lastBeat;
+
+        // Hide underlying splash stage at t >= 305ms (100% covered since encodeAt<=300 & clearAt>=320,
+        // and strictly between beat flips at 280ms and 350ms so teardown never collides with a full beat redraw).
+        if (t >= 305 && !hidden && !beatChanged) {
+          root.querySelectorAll('.rl-door, .rl-seam, .rl-stage').forEach(function (el) { el.style.opacity = '0'; });
+          hidden = true;
+        } else if (t >= 316 && !hidden) {
           root.querySelectorAll('.rl-door, .rl-seam, .rl-stage').forEach(function (el) { el.style.opacity = '0'; });
           hidden = true;
         }
-        if (t >= 1100) return;
-        for (var r = 0; r < rows; r++) {
-          for (var c = 0; c < cols; c++) {
-            var idx = r * cols + c;
-            if (t < encodeAt[idx] || t >= clearAt[idx]) continue;
-            ctx.globalAlpha = 1; ctx.fillStyle = bg; ctx.fillRect(c * 14, r * 18, 14, 18);
-            var edge = clearAt[idx] - t < 60;
-            ctx.fillStyle = edge || seeds[idx] < 0.06 ? acc : ink;
-            ctx.globalAlpha = edge ? 1 : seeds[idx] < 0.06 ? 0.85 : 0.55;
-            ctx.fillText(glyphs[hash(seeds[idx], Math.floor(t / 70)) % glyphs.length], c * 14 + 7, r * 18 + 9);
+
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = bg;
+
+        if (beatChanged) {
+          lastBeat = beat;
+          // Beat frame (once every 70ms): clear newly finished cells, then repaint active cells with new glyphs.
+          for (var r = 0; r < rows; r++) {
+            var y = r * cellPxH;
+            var rowOff = r * cols;
+            var runStart = -1;
+            for (var c = 0; c <= cols; c++) {
+              var idx = rowOff + c;
+              var active = false;
+              if (c < cols) {
+                var st = cellState[idx];
+                if (st !== 2) {
+                  if (t >= clearAt[idx]) {
+                    if (st === 1) ctx.clearRect(c * cellPxW, y, cellPxW, cellPxH);
+                    cellState[idx] = 2;
+                  } else if (t >= encodeAt[idx]) {
+                    cellState[idx] = 1;
+                    cellEdge[idx] = (clearAt[idx] - t < 60) ? 1 : 0;
+                    active = true;
+                  }
+                }
+              }
+              if (active && runStart < 0) {
+                runStart = c;
+              } else if (!active && runStart >= 0) {
+                ctx.fillRect(runStart * cellPxW, y, (c - runStart) * cellPxW, cellPxH);
+                runStart = -1;
+              }
+            }
+          }
+          if (actx) {
+            for (var r2 = 0; r2 < rows; r2++) {
+              var dy = r2 * cellPxH;
+              var rowOff2 = r2 * cols;
+              for (var c2 = 0; c2 < cols; c2++) {
+                var idx2 = rowOff2 + c2;
+                if (cellState[idx2] !== 1) continue;
+                var styleRow = cellEdge[idx2] ? 2 : seeds[idx2] < 0.06 ? 1 : 0;
+                var glyphIdx = hash(seeds[idx2], beat) % glyphCount;
+                ctx.drawImage(
+                  atlas,
+                  glyphIdx * cellPxW, styleRow * cellPxH, cellPxW, cellPxH,
+                  c2 * cellPxW, dy, cellPxW, cellPxH
+                );
+              }
+            }
+          }
+        } else {
+          // Incremental inter-beat frame (~88% of frames): only touch cells that just encoded,
+          // entered the 60ms hot-edge window, or just cleared -> <0.3ms GPU cost.
+          for (var r3 = 0; r3 < rows; r3++) {
+            var rowOff3 = r3 * cols;
+            var dy3 = r3 * cellPxH;
+            for (var c3 = 0; c3 < cols; c3++) {
+              var idx3 = rowOff3 + c3;
+              var st3 = cellState[idx3];
+              if (st3 === 2) continue;
+              if (st3 === 0) {
+                if (t >= encodeAt[idx3]) {
+                  if (t >= clearAt[idx3]) {
+                    cellState[idx3] = 2;
+                  } else {
+                    cellState[idx3] = 1;
+                    var e3 = (clearAt[idx3] - t < 60) ? 1 : 0;
+                    cellEdge[idx3] = e3;
+                    drawSingleCell(idx3, c3, r3, beat, e3);
+                  }
+                }
+              } else if (t >= clearAt[idx3]) {
+                cellState[idx3] = 2;
+                ctx.clearRect(c3 * cellPxW, dy3, cellPxW, cellPxH);
+              } else if (!cellEdge[idx3] && (clearAt[idx3] - t < 60)) {
+                cellEdge[idx3] = 1;
+                drawSingleCell(idx3, c3, r3, beat, 1);
+              }
+            }
           }
         }
-        ctx.globalAlpha = 1;
         exitFrame = requestAnimationFrame(draw);
       }
       exitFrame = requestAnimationFrame(draw);
@@ -429,32 +790,72 @@
 
     function glitchExit() {
       var stage = $('.rl-stage');
-      var weights = Array.from({ length: 7 }, function () { return Math.random(); });
+      var sliceCount = 6;
+      var weights = Array.from({ length: sliceCount }, function () { return Math.random(); });
       var total = weights.reduce(function (s, w) { return s + w; }, 0) || 1;
       var slices = [], top = 0;
+      var vh = Math.max(1, innerHeight);
+      var baseClone = stage.cloneNode(true);
+      baseClone.removeAttribute('id');
+      baseClone.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
+      // Remove blank cloned canvas inside template; we copy only each slice's band below
+      var tplField = baseClone.querySelector('.rl-field');
+      if (tplField && bakedFieldCanvas) {
+        tplField.textContent = '';
+      }
+
+      var frag = doc.createDocumentFragment();
       weights.forEach(function (w, i) {
-        var bottom = i === 6 ? innerHeight : top + innerHeight * (0.06 + 0.58 * w / total);
+        var bottom = i === sliceCount - 1 ? vh : Math.round(top + vh * (0.07 + 0.58 * w / total));
+        var h = Math.max(1, bottom - top);
         var slice = doc.createElement('div');
         slice.className = 'rl-slice';
-        slice.style.clipPath = 'inset(' + top + 'px 0 ' + (innerHeight - bottom) + 'px 0)';
-        var clone = stage.cloneNode(true);
-        clone.removeAttribute('id');
-        clone.querySelectorAll('[id]').forEach(function (el) { el.removeAttribute('id'); });
-        slice.append(clone);
-        root.append(slice);
+        slice.style.top = top + 'px';
+        slice.style.height = h + 'px';
+        slice.style.backgroundPosition = '11px ' + (11 - top) + 'px';
+        slice.style.willChange = 'transform, opacity';
+
+        var inner = doc.createElement('div');
+        inner.className = 'rl-slice-inner';
+        inner.style.transform = 'translateY(' + (-top) + 'px)';
+        var stageCopy = i === sliceCount - 1 ? baseClone : baseClone.cloneNode(true);
+
+        // Preserve baked diagonal slat background inside each slice without 7x full-screen allocation
+        if (bakedFieldCanvas) {
+          var fieldHost = stageCopy.querySelector('.rl-field');
+          if (fieldHost) {
+            var bw = bakedFieldCanvas.width;
+            var bh = bakedFieldCanvas.height;
+            var sy = Math.floor((top / vh) * bh);
+            var sh = Math.max(1, Math.min(bh - sy, Math.ceil((h / vh) * bh)));
+            var bandCanvas = doc.createElement('canvas');
+            bandCanvas.width = bw;
+            bandCanvas.height = sh;
+            bandCanvas.style.cssText = 'position:absolute;left:0;width:100%;top:' + top + 'px;height:' + h + 'px;display:block;';
+            var bctx = bandCanvas.getContext('2d');
+            if (bctx) bctx.drawImage(bakedFieldCanvas, 0, sy, bw, sh, 0, 0, bw, sh);
+            fieldHost.appendChild(bandCanvas);
+          }
+        }
+
+        inner.appendChild(stageCopy);
+        slice.appendChild(inner);
+        frag.appendChild(slice);
         slices.push(slice);
         top = bottom;
       });
+      root.appendChild(frag);
       root.querySelectorAll(':scope > .rl-stage, :scope > .rl-door, :scope > .rl-seam').forEach(function (el) { el.style.opacity = '0'; });
+
       var offset = function (lo, hi) { return (lo + Math.random() * (hi - lo)) * (Math.random() < 0.5 ? -1 : 1); };
       [0, 90, 180].forEach(function (time) {
-        later(function () { slices.forEach(function (s) { s.style.transform = 'translateX(' + offset(8, 48) + 'px)'; }); }, time);
+        later(function () { slices.forEach(function (s) { s.style.transform = 'translate3d(' + offset(8, 48).toFixed(1) + 'px,0,0)'; }); }, time);
       });
       later(function () {
-        slices.forEach(function (s) { s.style.transform = 'translateX(0)'; });
+        slices.forEach(function (s) { s.style.transform = 'translate3d(0,0,0)'; });
         var first = Math.floor(Math.random() * slices.length);
         var second = (first + 1 + Math.floor(Math.random() * (slices.length - 1))) % slices.length;
-        [first, second].forEach(function (i) { slices[i].style.transform = 'translateX(' + offset(6, 14) + 'px)'; });
+        [first, second].forEach(function (i) { slices[i].style.transform = 'translate3d(' + offset(6, 14).toFixed(1) + 'px,0,0)'; });
       }, 270);
       slices.forEach(function (s) {
         var time = 360 + Math.random() * 340;
@@ -480,11 +881,17 @@
         root.style.setProperty('--rl-gl-up', Math.max(0, r.top - 16) + 'px');
         root.style.setProperty('--rl-gl-down', Math.max(0, innerHeight - r.bottom - 16) + 'px');
       }
-      var hex = function (cls, delay) {
+      var hex = function (cls, delay, withGlow) {
         var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('class', cls);
         svg.setAttribute('viewBox', '-100 -100 200 200');
         if (delay) svg.style.animationDelay = delay + 'ms';
+        if (withGlow) {
+          var glow = doc.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+          glow.setAttribute('class', 'rl-iris-glow');
+          glow.setAttribute('points', '0,-100 86.6,-50 86.6,50 0,100 -86.6,50 -86.6,-50');
+          svg.append(glow);
+        }
         var polygon = doc.createElementNS('http://www.w3.org/2000/svg', 'polygon');
         polygon.setAttribute('points', '0,-100 86.6,-50 86.6,50 0,100 -86.6,50 -86.6,-50');
         svg.append(polygon);
@@ -493,9 +900,9 @@
       var spot = doc.createElement('i');
       spot.className = 'rl-iris-spot';
       $('.rl-stage').append(spot);
-      for (var i = 0; i < 3; i++) hex('rl-iris-ping', i * 90);
-      hex('rl-iris-ring');
-      hex('rl-iris-ring rl-iris-ring--b');
+      for (var i = 0; i < 3; i++) hex('rl-iris-ping', i * 90, false);
+      hex('rl-iris-ring', 0, true);
+      hex('rl-iris-ring rl-iris-ring--b', 0, false);
     }
 
     function onKey(e) {
@@ -506,27 +913,129 @@
       window.addEventListener('keydown', onKey, true);
     }
 
-    function start() {
-      if (started || destroyed) return;
+    function beginTimeline() {
+      if (started || leaving || destroyed) return;
       started = true;
+      waitingForHostStart = false;
       t0 = performance.now();
-      var playing = false;
-      var play = function () {
-        if (playing || destroyed) return;
-        playing = true;
-        root.classList.add('is-playing');
-        tick();
-      };
-      requestAnimationFrame(play);
-      later(play, 80);
+      if (typeof H.onStart === 'function') {
+        var onStart = H.onStart; H.onStart = null;
+        try { onStart(); } catch (_) {}
+      }
+      root.classList.add('is-playing');
+      tick();
       if (!reduced) later(startScramble, 600 * speed);
-      later(leave, exitAt);
-      later(destroy, exitAt + exitMs + 2500);
+      var beforeLeaveLeadMs = (exitName === 'glitch' || exitName === 'fade') ? 120 : 60;
+      if (exitAt > 200) later(notifyBeforeLeave, Math.max(0, exitAt - beforeLeaveLeadMs));
+      later(tryScheduledLeave, exitAt);
+      later(destroy, exitAt + (H.waitForHostReady ? maxHostWaitMs : 0) + exitMs + 2500);
       timers.push(setInterval(renderClock, 1000));
     }
 
+    function runStabilizeAndBegin() {
+      if (started || leaving || destroyed) return;
+      if (H.startupStabilize && !reduced) {
+        // Confirm the shared gpu-process is calm (3 consecutive <= 22ms frames)
+        // before starting the 4.5s timeline.
+        var waitStart = performance.now();
+        var prevTs = waitStart;
+        var smoothStreak = 0;
+        var minWarmupMs = H.waitForHostStart
+          ? (Number(H.postHostMinWarmupMs) >= 0 ? Number(H.postHostMinWarmupMs) : 0)
+          : (Number(H.startupMinWarmupMs) > 0 ? Number(H.startupMinWarmupMs) : 140);
+        var maxWaitMs = H.waitForHostStart
+          ? (Number(H.postHostStabilizeMaxMs) > 0 ? Number(H.postHostStabilizeMaxMs) : 120)
+          : (Number(H.startupStabilizeMaxMs) > 0 ? Number(H.startupStabilizeMaxMs) : 750);
+        var requiredStreak = H.waitForHostStart ? 1 : 3;
+        var stabilize = function (ts) {
+          if (started || leaving || destroyed) return;
+          var dt = ts - prevTs;
+          prevTs = ts;
+          var elapsed = ts - waitStart;
+          if (elapsed >= minWarmupMs && dt > 0 && dt <= 22) {
+            smoothStreak += 1;
+          } else if (dt > 22) {
+            smoothStreak = 0;
+          }
+          if (smoothStreak >= requiredStreak || elapsed >= maxWaitMs) {
+            beginTimeline();
+          } else {
+            frame = requestAnimationFrame(stabilize);
+          }
+        };
+        frame = requestAnimationFrame(stabilize);
+        later(beginTimeline, maxWaitMs + 50);
+        return;
+      }
+      if (!H.deferUntilSmooth || reduced) {
+        requestAnimationFrame(function () {
+          if (started || leaving || destroyed) return;
+          requestAnimationFrame(beginTimeline);
+        });
+        later(beginTimeline, 120);
+        return;
+      }
+      // Wait for 2 consecutive smooth animation frames (<= 45ms) so initial bundle
+      // hydration long-tasks finish before revealing & starting the 4.5s timeline.
+      var waitStart2 = performance.now();
+      var prevTs2 = waitStart2;
+      var smoothStreak2 = 0;
+      var probe = function (ts) {
+        if (started || leaving || destroyed) return;
+        var dt = ts - prevTs2;
+        prevTs2 = ts;
+        if (dt > 0 && dt <= 45) {
+          smoothStreak2 += 1;
+        } else {
+          smoothStreak2 = 0;
+        }
+        if (smoothStreak2 >= 2 || (ts - waitStart2) >= 1000) {
+          beginTimeline();
+        } else {
+          frame = requestAnimationFrame(probe);
+        }
+      };
+      frame = requestAnimationFrame(probe);
+      later(beginTimeline, 1050);
+    }
+
+    function setHostStartReady() {
+      if (hostStartReady) return;
+      hostStartReady = true;
+      if (waitingForHostStart && !started && !leaving && !destroyed) {
+        waitingForHostStart = false;
+        runStabilizeAndBegin();
+      }
+    }
+
+    function start() {
+      if (started || leaving || destroyed) return;
+      preloadNeededImages(function () {
+        if (started || leaving || destroyed) return;
+        prepareDecodeExit();
+        if (H.waitForHostStart && !hostStartReady && !reduced) {
+          waitingForHostStart = true;
+          later(function () {
+            if (waitingForHostStart && !started && !leaving && !destroyed) {
+              waitingForHostStart = false;
+              hostStartReady = true;
+              runStabilizeAndBegin();
+            }
+          }, maxHostStartWaitMs);
+          return;
+        }
+        runStabilizeAndBegin();
+      });
+    }
+
     start();
-    activeInstance = { root: root, skip: leave, dispose: destroy };
+    activeInstance = {
+      root: root,
+      skip: leave,
+      dispose: destroy,
+      setHostReady: setHostReady,
+      setHostStartReady: setHostStartReady,
+    };
     return activeInstance;
   }
 
