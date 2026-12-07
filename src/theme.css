@@ -226,22 +226,22 @@ html:not([data-agy-details="1"]) #agy-rhine-watermark {
   pointer-events: none;
   user-select: none;
   overflow: hidden;
-  --rc-ink: color-mix(in srgb, var(--foreground, #181715) 16%, transparent);
-  --rc-ink-strong: color-mix(in srgb, var(--foreground, #181715) 30%, transparent);
-  --rc-ink-faint: color-mix(in srgb, var(--foreground, #181715) 7%, transparent);
+  contain: strict;
+  --rc-ink: color-mix(in srgb, var(--foreground, #181715) 14%, transparent);
+  --rc-ink-strong: color-mix(in srgb, var(--foreground, #181715) 26%, transparent);
+  --rc-ink-faint: color-mix(in srgb, var(--foreground, #181715) 6%, transparent);
   --rc-accent: var(--agy-rl-accent, #e46f24);
-  --rc-accent-soft: color-mix(in srgb, var(--rc-accent) 26%, transparent);
-  --rc-accent-glow: color-mix(in srgb, var(--rc-accent) 9%, transparent);
-  mix-blend-mode: multiply;
-  opacity: 0.92;
+  --rc-accent-soft: color-mix(in srgb, var(--rc-accent) 24%, transparent);
+  --rc-accent-glow: color-mix(in srgb, var(--rc-accent) 8%, transparent);
+  /* Standard alpha compositing (no full-screen mix-blend-mode readback pass at 240Hz) */
+  opacity: 0.86;
 }
 html[data-agy-mode="dark"] #agy-rhine-canvas {
-  --rc-ink: color-mix(in srgb, var(--foreground, #eceae4) 14%, transparent);
-  --rc-ink-strong: color-mix(in srgb, var(--foreground, #eceae4) 26%, transparent);
-  --rc-ink-faint: color-mix(in srgb, var(--foreground, #eceae4) 6%, transparent);
-  --rc-accent-glow: color-mix(in srgb, var(--rc-accent) 11%, transparent);
-  mix-blend-mode: screen;
-  opacity: 0.85;
+  --rc-ink: color-mix(in srgb, var(--foreground, #eceae4) 13%, transparent);
+  --rc-ink-strong: color-mix(in srgb, var(--foreground, #eceae4) 24%, transparent);
+  --rc-ink-faint: color-mix(in srgb, var(--foreground, #eceae4) 5.5%, transparent);
+  --rc-accent-glow: color-mix(in srgb, var(--rc-accent) 10%, transparent);
+  opacity: 0.8;
 }
 html:not([data-agy-rhine="1"]) #agy-rhine-canvas,
 html[data-agy-bg="off"] #agy-rhine-canvas {
@@ -452,10 +452,8 @@ html[data-agy-bg="off"] #agy-rhine-canvas {
   width: 30px;
   height: 30px;
   border: 1px solid color-mix(in srgb, var(--foreground, #888) 18%, transparent);
-  background: color-mix(in srgb, var(--card, #1d1c1a) 84%, transparent);
+  background: color-mix(in srgb, var(--card, #1d1c1a) 94%, transparent);
   color: var(--foreground, #eceae4);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
   display: flex;
   align-items: center;
   justify-content: center;

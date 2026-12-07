@@ -36,9 +36,17 @@
   }
   var state = {
     config: normalizeConfig(boot.config || {}),
-    assets: boot.assets || {},
+    assets: boot.assets || { audio: {}, images: {} },
     appVersion: boot.appVersion || '2.35',
     isPreview: Boolean(boot.isPreview),
+    supportsNativeRhineOverlay: Boolean(boot.supportsNativeRhineOverlay),
+    overlayActive: Boolean(boot.overlaySplashActive),
+    overlayWatchdog: null,
+    pendingOverlayRequest: null,
+    requestedAssets: { audio: false, images: false },
+    assetWaiters: [],
+    requestedBundles: { access: false, rhine: false },
+    bundleWaiters: [],
     splashActive: false,
     splashHandle: null,
     titleBarWatchdog: null,
@@ -46,6 +54,94 @@
     lastResumeAt: 0,
     resolvedBg: '',
   };
+
+  function hasAssetKind(kind) {
+    var A = state.assets || {};
+    if (kind === 'audio') {
+      return Boolean(A.audioBaseUrl || (A.audio && Object.keys(A.audio).length > 0));
+    }
+    if (kind === 'images') {
+      return Boolean(A.images && (A.images.barsLight || A.images.barsDark));
+    }
+    return true;
+  }
+
+  function ensureAssets(kind, cb) {
+    if (state.isPreview || hasAssetKind(kind)) {
+      if (typeof cb === 'function') cb();
+      return;
+    }
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      if (typeof cb === 'function') cb();
+    };
+    state.assetWaiters.push({ kind: kind, fn: finish });
+    setTimeout(finish, 700);
+    if (!state.requestedAssets[kind]) {
+      state.requestedAssets[kind] = true;
+      try { console.debug('__AGY_RHINE_NEED_ASSETS__' + kind); } catch (_) {}
+    }
+  }
+
+  function receiveAssets(patch) {
+    if (!patch || typeof patch !== 'object') return;
+    if (!state.assets) state.assets = { audio: {}, images: {} };
+    if (patch.audio) {
+      state.assets.audio = Object.assign({}, state.assets.audio || {}, patch.audio);
+    }
+    if (patch.images) {
+      state.assets.images = Object.assign({}, state.assets.images || {}, patch.images);
+    }
+    var remaining = [];
+    var readyFns = [];
+    state.assetWaiters.forEach(function (w) {
+      if (hasAssetKind(w.kind)) readyFns.push(w.fn);
+      else remaining.push(w);
+    });
+    state.assetWaiters = remaining;
+    readyFns.forEach(function (fn) { try { fn(); } catch (_) {} });
+  }
+
+  function hasBundleKind(kind) {
+    if (kind === 'access') return Boolean(window.__AGY_SPLASH_ACCESS__ && typeof window.__AGY_SPLASH_ACCESS__.mount === 'function');
+    if (kind === 'rhine') return Boolean(window.__AGY_SPLASH_RHINE__ && typeof window.__AGY_SPLASH_RHINE__.mount === 'function');
+    return true;
+  }
+
+  function ensureBundle(kind, cb) {
+    if (state.isPreview || hasBundleKind(kind)) {
+      if (typeof cb === 'function') cb();
+      return;
+    }
+    var done = false;
+    var finish = function () {
+      if (done) return;
+      done = true;
+      if (typeof cb === 'function') cb();
+    };
+    state.bundleWaiters.push({ kind: kind, fn: finish });
+    setTimeout(finish, 900);
+    if (!state.requestedBundles[kind]) {
+      state.requestedBundles[kind] = true;
+      try { console.debug('__AGY_RHINE_NEED_BUNDLE__' + kind); } catch (_) {}
+    }
+  }
+
+  function receiveBundle(kind) {
+    if (kind === 'access' || kind === 'rhine') {
+      state.requestedBundles[kind] = false;
+    }
+    var remaining = [];
+    var readyFns = [];
+    state.bundleWaiters.forEach(function (w) {
+      if (hasBundleKind(w.kind)) readyFns.push(w.fn);
+      else remaining.push(w);
+    });
+    state.bundleWaiters = remaining;
+    readyFns.forEach(function (fn) { try { fn(); } catch (_) {} });
+  }
 
   var doc = document;
   var html = doc.documentElement;
@@ -111,7 +207,9 @@
       html.setAttribute('data-agy-bg', 'off');
     }
 
-    renderChatCanvas();
+    if (!state.splashActive) {
+      renderChatCanvas();
+    }
 
     var wm = doc.getElementById('agy-rhine-watermark');
     if (wm) {
@@ -190,6 +288,9 @@
       var imgUrl = state.assets && state.assets.images
         ? (dark ? state.assets.images.barsDark : state.assets.images.barsLight)
         : '';
+      if (!imgUrl && !state.isPreview && !state.requestedAssets.images) {
+        ensureAssets('images', renderChatCanvas);
+      }
       var barsStyle = imgUrl ? ' style="background-image:url(\'' + imgUrl + '\')"' : '';
       canvas.innerHTML =
         baseFrame +
@@ -249,6 +350,75 @@
     return detectDarkMode();
   }
 
+  function clearOverlayWatchdog() {
+    if (state.overlayWatchdog) {
+      clearTimeout(state.overlayWatchdog);
+      state.overlayWatchdog = null;
+    }
+  }
+
+  function onOverlaySplashDone() {
+    clearOverlayWatchdog();
+    state.overlayActive = false;
+    state.splashActive = false;
+    state.pendingOverlayRequest = null;
+    // Prevent focus handoff from closing the isolated splash BrowserWindow
+    // from immediately triggering a spurious window-resume animation.
+    state.lastResumeAt = Date.now();
+    syncTitleBarOverlay('theme');
+    setTimeout(function () {
+      if (state.splashActive) return;
+      renderChatCanvas();
+      if (!badgeEl) mountChrome();
+    }, 80);
+  }
+
+  function mountLocalSplash(style, runtimeCfg) {
+    var hooks = {
+      deferUntilSmooth: !state.isPreview,
+      onStart: function () {
+        state.splashActive = true;
+        syncTitleBarOverlay('hide');
+        try { console.debug('__AGY_RHINE_READY__'); } catch (_) {}
+      },
+      onDone: function () {
+        state.splashActive = false;
+        state.splashHandle = null;
+        syncTitleBarOverlay('theme');
+        renderChatCanvas();
+        if (!badgeEl) mountChrome();
+      },
+    };
+
+    var launcher = style === 'rhine' ? window.__AGY_SPLASH_RHINE__ : window.__AGY_SPLASH_ACCESS__;
+    if (!launcher || typeof launcher.mount !== 'function') {
+      state.splashActive = false;
+      syncTitleBarOverlay('theme');
+      renderChatCanvas();
+      if (!badgeEl) mountChrome();
+      try { console.debug('__AGY_RHINE_READY__'); } catch (_) {}
+      return null;
+    }
+    state.splashHandle = launcher.mount(runtimeCfg, state.assets, hooks);
+    return state.splashHandle;
+  }
+
+  function onOverlaySplashFallback() {
+    clearOverlayWatchdog();
+    state.overlayActive = false;
+    var req = state.pendingOverlayRequest;
+    state.pendingOverlayRequest = null;
+    if (!req) {
+      onOverlaySplashDone();
+      return;
+    }
+    ensureBundle('rhine', function () {
+      ensureAssets('images', function () {
+        mountLocalSplash('rhine', req.runtimeCfg);
+      });
+    });
+  }
+
   function playSplash(overrideStyle, overrideOpts) {
     var cfg = Object.assign({}, state.config, overrideOpts || {});
     var style = overrideStyle || cfg.splashStyle || 'access';
@@ -265,26 +435,44 @@
       state.splashHandle = null;
     }
 
-    var hooks = {
-      onStart: function () {
-        state.splashActive = true;
-        syncTitleBarOverlay('hide');
-        try { console.debug('__AGY_RHINE_READY__'); } catch (_) {}
-      },
-      onDone: function () {
-        state.splashActive = false;
-        state.splashHandle = null;
-        syncTitleBarOverlay('theme');
-      },
-    };
+    // Prefer isolated transparent WebContentsView for Rhine splash in live Antigravity
+    if (style === 'rhine' && !state.isPreview && state.supportsNativeRhineOverlay) {
+      state.splashActive = true;
+      state.overlayActive = true;
+      state.pendingOverlayRequest = { runtimeCfg: runtimeCfg };
+      syncTitleBarOverlay('hide');
+      clearOverlayWatchdog();
+      var dur = Math.min(15000, Math.max(1500, Number(runtimeCfg.rhineDuration) || 4500));
+      state.overlayWatchdog = setTimeout(onOverlaySplashDone, dur + 5000);
+      try {
+        console.debug('__AGY_RHINE_PLAY_OVERLAY__' + JSON.stringify({
+          dark: dark,
+          overrideOpts: overrideOpts || {},
+        }));
+      } catch (_) {
+        onOverlaySplashFallback();
+      }
+      return { skip: function () {}, dispose: onOverlaySplashDone };
+    }
 
-    var launcher = style === 'rhine' ? window.__AGY_SPLASH_RHINE__ : window.__AGY_SPLASH_ACCESS__;
-    if (!launcher || typeof launcher.mount !== 'function') {
-      try { console.debug('__AGY_RHINE_READY__'); } catch (_) {}
+    var needBundle = !state.isPreview && !hasBundleKind(style);
+    var needAudio = style === 'access' && !state.isPreview && (cfg.sound || cfg.voice) && !hasAssetKind('audio');
+    var needImages = style === 'rhine' && !state.isPreview && !hasAssetKind('images');
+    if (needBundle || needAudio || needImages) {
+      state.splashActive = true;
+      ensureBundle(style, function () {
+        if (needAudio) {
+          ensureAssets('audio', function () { mountLocalSplash('access', runtimeCfg); });
+        } else if (needImages) {
+          ensureAssets('images', function () { mountLocalSplash('rhine', runtimeCfg); });
+        } else {
+          mountLocalSplash(style, runtimeCfg);
+        }
+      });
       return null;
     }
-    state.splashHandle = launcher.mount(runtimeCfg, state.assets, hooks);
-    return state.splashHandle;
+
+    return mountLocalSplash(style, runtimeCfg);
   }
 
   /* ── Window Resume Effects (scan / iris / glitch) ───────────────────────── */
@@ -444,8 +632,20 @@
           '<rect x="10" y="10" width="4" height="4" style="fill:var(--agy-rl-accent,#e46f24)"/>' +
         '</svg>';
       badgeEl.addEventListener('click', togglePanel);
+      badgeEl.hidden = !state.config.showBadge;
       doc.body.appendChild(badgeEl);
     }
+
+    var wm2 = doc.getElementById('agy-rhine-watermark');
+    if (wm2) {
+      var tx2 = wm2.querySelector('span');
+      if (tx2) tx2.textContent = (state.config.rhineCode || 'RL-AGY/0.1') + ' · TERMINAL READY';
+    }
+  }
+
+  function ensurePanelMounted() {
+    if (!doc.body) return;
+    if (panelEl && doc.getElementById('agy-rhine-panel')) return;
 
     if (!doc.getElementById('agy-rhine-panel')) {
       panelEl = doc.createElement('div');
@@ -542,6 +742,7 @@
   }
 
   function setPanelOpen(open) {
+    if (open) ensurePanelMounted();
     if (!panelEl) return;
     panelEl.hidden = !open;
     if (badgeEl) badgeEl.setAttribute('aria-expanded', open ? 'true' : 'false');
@@ -549,7 +750,8 @@
   }
 
   function togglePanel() {
-    if (!panelEl) mountChrome();
+    if (!badgeEl) mountChrome();
+    ensurePanelMounted();
     setPanelOpen(panelEl ? panelEl.hidden : false);
   }
 
@@ -587,21 +789,41 @@
     playSplash: playSplash,
     playResume: playResumeEffect,
     onTrayRestore: onTrayRestore,
+    onOverlaySplashDone: onOverlaySplashDone,
+    onOverlaySplashFallback: onOverlaySplashFallback,
+    receiveAssets: receiveAssets,
+    receiveBundle: receiveBundle,
     togglePanel: togglePanel,
     applyTheme: applyTheme,
   };
 
   function init() {
-    applyTheme();
-    mountChrome();
-    observeThemeMode();
-
-    if (boot.shouldPlaySplash && state.config.splashEnabled) {
+    if (state.overlayActive) {
+      // Isolated WebContentsView is already playing the startup Rhine splash above Hub;
+      // defer heavy background canvas and control drawer until overlay finishes.
+      state.splashActive = true;
+      applyTheme();
+      syncTitleBarOverlay('hide');
+      observeThemeMode();
+      clearOverlayWatchdog();
+      var dur = Math.min(15000, Math.max(1500, Number(state.config.rhineDuration) || 4500));
+      state.overlayWatchdog = setTimeout(onOverlaySplashDone, dur + 11000);
+      return;
+    }
+    var willSplash = Boolean(boot.shouldPlaySplash && state.config.splashEnabled);
+    if (willSplash) {
+      // Mark splashActive early so applyTheme skips heavy background canvas until splash finishes
+      state.splashActive = true;
+      applyTheme();
+      observeThemeMode();
       playSplash(state.config.splashStyle);
       if (!state.isPreview) {
         try { console.debug('__AGY_RHINE_PLAYED__'); } catch (_) {}
       }
     } else {
+      applyTheme();
+      mountChrome();
+      observeThemeMode();
       try { console.debug('__AGY_RHINE_READY__'); } catch (_) {}
     }
   }

@@ -26,7 +26,7 @@
   --rl-line-strong: rgba(20, 20, 20, 0.4);
   --rl-dot: rgba(20, 20, 20, 0.09);
   --rl-hex: rgba(20, 20, 20, 0.06);
-  --rl-glass: rgba(237, 236, 232, 0.6);
+  --rl-glass: rgba(242, 241, 237, 0.82);
   --rl-accent-ink: color-mix(in srgb, var(--rl-accent) 78%, #000);
   --rl-vignette: rgba(20, 20, 20, 0.045);
   --rl-img-bars: var(--rl-img-bars-light, none);
@@ -66,7 +66,7 @@
   --rl-line-strong: rgba(236, 235, 231, 0.36);
   --rl-dot: rgba(236, 235, 231, 0.06);
   --rl-hex: rgba(236, 235, 231, 0.05);
-  --rl-glass: rgba(21, 21, 23, 0.55);
+  --rl-glass: rgba(25, 25, 28, 0.8);
   --rl-accent-ink: var(--rl-accent);
   --rl-vignette: rgba(0, 0, 0, 0.35);
   --rl-img-bars: var(--rl-img-bars-dark, none);
@@ -145,14 +145,19 @@
   transform: scaleX(0);
   opacity: 0;
   pointer-events: none;
+  will-change: transform, opacity;
 }
 
 #rhine-splash .rl-stage {
   position: absolute;
   inset: 0;
+  will-change: transform, opacity;
 }
 
-#rhine-splash:not(.is-playing) .rl-stage { visibility: hidden; }
+#rhine-splash:not(.is-playing) .rl-stage {
+  opacity: 0.0004;
+  pointer-events: none;
+}
 
 #rhine-splash .rl-drag {
   position: absolute;
@@ -164,7 +169,7 @@
   -webkit-app-region: drag;
 }
 
-/* Rendered slat field (assets/bars-*.jpg, inlined by the host). */
+/* Rendered slat field (assets/bars-*.jpg, pre-baked to viewport-sized canvas when possible). */
 #rhine-splash .rl-field {
   position: absolute;
   top: 0;
@@ -174,6 +179,22 @@
   background: var(--rl-img-bars) right center / cover no-repeat;
   -webkit-mask-image: linear-gradient(to right, transparent, #000 38%);
   mask-image: linear-gradient(to right, transparent, #000 38%);
+  will-change: transform, opacity;
+  transform: translateZ(0);
+}
+
+#rhine-splash .rl-field.has-baked-field {
+  background: none;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+#rhine-splash .rl-field-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 #rhine-splash .rl-watermark {
@@ -186,6 +207,8 @@
   -webkit-text-stroke: 1px var(--rl-line-strong);
   opacity: 0.28;
   white-space: nowrap;
+  will-change: transform, opacity;
+  contain: layout style;
 }
 
 #rhine-splash .rl-orbit {
@@ -209,6 +232,7 @@
   border: 1.5px solid transparent;
   border-top-color: var(--rl-line-strong);
   border-left-color: var(--rl-line-strong);
+  will-change: transform, opacity;
 }
 
 #rhine-splash .rl-orbit--2::after {
@@ -406,7 +430,7 @@
 }
 
 #rhine-splash .rl-ar-faint { stroke: var(--rl-line); stroke-width: 1; }
-#rhine-splash .rl-ar-arcs { transform-box: view-box; transform-origin: 120px 120px; }
+#rhine-splash .rl-ar-arcs { transform-box: view-box; transform-origin: 120px 120px; will-change: transform; }
 #rhine-splash .rl-ar-arcs circle { stroke: var(--rl-ink); stroke-width: 1.3; }
 
 #rhine-splash .rl-access-text {
@@ -416,9 +440,12 @@
   letter-spacing: 0.5em;
   color: var(--rl-ink);
   white-space: nowrap;
+  transform-origin: center;
+  contain: layout style;
 }
 
-#rhine-splash .rl-ac { display: inline-block; min-width: 0.55em; text-align: center; }
+#rhine-splash .rl-ac { display: inline-block; width: 0.72em; text-align: center; }
+#rhine-splash .rl-ac--sp { width: 0.55em; }
 #rhine-splash .rl-ac.is-raw { color: var(--rl-muted); }
 
 #rhine-splash .rl-access-dot {
@@ -490,6 +517,7 @@
 #rhine-splash .rl-e-mech {
   transform-box: view-box;
   transform-origin: 110px 110px;
+  will-change: transform;
 }
 
 #rhine-splash .rl-e-ring { stroke: var(--rl-ink); stroke-width: 1.2; stroke-dasharray: 1; stroke-dashoffset: 0; }
@@ -567,15 +595,16 @@
   min-width: 0;
 }
 
-/* Frosted glass panel behind the lockup, with corner screws. */
+/* Frosted panel behind the lockup, with corner screws (no live backdrop-filter
+   pass during clip-path reveal to avoid Act A->B handoff GPU stalls). */
 #rhine-splash .rl-panel {
   position: absolute;
   inset: -26px -30px -24px -26px;
   z-index: -1;
   background: var(--rl-glass);
-  -webkit-backdrop-filter: blur(10px) saturate(1.1);
-  backdrop-filter: blur(10px) saturate(1.1);
   border: 1px solid var(--rl-line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  will-change: clip-path, opacity;
 }
 
 #rhine-splash .rl-panel > i {
@@ -630,7 +659,6 @@
 
 #rhine-splash .rl-ch {
   display: inline-block;
-  will-change: transform, opacity, filter;
 }
 
 /* Link meter under INTERNAL TERMINAL: a ruled track whose orange fill is
@@ -671,7 +699,8 @@
   left: 0;
   top: 0;
   bottom: 0;
-  width: calc(var(--rl-q, 0) * 100%);
+  width: 100%;
+  clip-path: inset(0 calc((1 - var(--rl-q, 0)) * 100%) 0 0);
   background:
     linear-gradient(90deg, transparent, color-mix(in srgb, var(--rl-accent) 30%, #fff), transparent) no-repeat,
     var(--rl-accent);
@@ -854,6 +883,7 @@
   background: var(--rl-accent);
   box-shadow: 0 0 8px var(--rl-accent);
   opacity: 0;
+  will-change: transform, opacity;
 }
 
 #rhine-splash .rl-spec-data {
@@ -985,10 +1015,22 @@
 }
 
 #rhine-splash .rl-caution > i {
+  position: relative;
   flex: none;
   width: 30px;
   height: 10px;
+  overflow: hidden;
+}
+
+#rhine-splash .rl-caution > i::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -12px;
+  right: 0;
   background: repeating-linear-gradient(-45deg, var(--rl-accent) 0 4px, var(--rl-ink) 4px 8px);
+  will-change: transform;
 }
 
 #rhine-splash .rl-prog-head {
@@ -997,6 +1039,7 @@
   gap: 6px;
   font-family: var(--rl-mono);
   color: var(--rl-muted);
+  contain: layout style;
 }
 
 #rhine-splash .rl-prog-label {
@@ -1027,6 +1070,7 @@
   background: var(--rl-accent);
   transform: scaleX(var(--rl-p));
   transform-origin: left center;
+  will-change: transform;
 }
 
 #rhine-splash .rl-prog-ticks {
@@ -1151,7 +1195,7 @@
 #rhine-splash.is-playing .rl-spec-scale { animation: rl-fade calc(300 * var(--t)) var(--e-out) calc(920 * var(--t)) both; }
 
 #rhine-splash.is-playing .rl-caution { animation: rl-slide-r calc(420 * var(--t)) var(--e-out) calc(720 * var(--t)) both; }
-#rhine-splash.is-playing .rl-caution > i { animation: rl-hazard var(--beat) linear infinite; }
+#rhine-splash.is-playing .rl-caution > i::before { animation: rl-hazard var(--beat) linear infinite; }
 #rhine-splash.is-playing .rl-prog { animation: rl-slide-r calc(420 * var(--t)) var(--e-out) calc(800 * var(--t)) both; }
 #rhine-splash.is-playing .rl-powered { animation: rl-slide-r calc(420 * var(--t)) var(--e-out) calc(880 * var(--t)) both; }
 
@@ -1233,16 +1277,29 @@
 
 #rhine-splash .rl-slice {
   position: absolute;
-  inset: 0;
+  left: 0;
+  right: 0;
   z-index: 5;
-  background: var(--rl-bg);
+  background-color: var(--rl-bg);
+  background-image:
+    radial-gradient(var(--rl-dot) 1px, transparent 1.3px);
+  background-size: 22px 22px;
   overflow: hidden;
   pointer-events: none;
+  contain: layout style paint;
+}
+
+#rhine-splash .rl-slice-inner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100vh;
 }
 
 #rhine-splash .rl-slice,
 #rhine-splash .rl-slice * { animation: none !important; transition: none !important; }
-#rhine-splash .rl-slice .rl-stage { visibility: visible; }
+#rhine-splash .rl-slice .rl-stage { visibility: visible; opacity: 1; }
 #rhine-splash[data-exit="glitch"].is-leaving .rl-slice {
   text-shadow: 2px 0 rgba(255, 40, 90, .75), -2px 0 rgba(0, 210, 255, .75);
 }
@@ -1286,12 +1343,17 @@
   fill: none;
   stroke: var(--rl-accent);
   stroke-width: 2;
-  filter: drop-shadow(0 0 6px var(--rl-accent));
   pointer-events: none;
   transform: scale(var(--rl-iris-s));
+  animation: rl-iris 760ms var(--e-io) 300ms both;
+  will-change: transform;
 }
 
 #rhine-splash .rl-iris-ring polygon { vector-effect: non-scaling-stroke; }
+#rhine-splash .rl-iris-ring .rl-iris-glow {
+  stroke-width: 7;
+  opacity: 0.26;
+}
 #rhine-splash .rl-iris-ring--b {
   stroke-width: 1;
   opacity: .6;
@@ -1417,26 +1479,29 @@
 @keyframes rl-pulse { 50% { opacity: 0.45; } }
 @keyframes rl-grow-x { from { transform: scaleX(0); } }
 @keyframes rl-grow-y { from { transform: scaleY(0); } }
-@keyframes rl-char { from { opacity: 0; transform: translateY(0.3em); filter: blur(5px); } }
+@keyframes rl-char { from { opacity: 0; transform: translateY(0.35em); } }
 @keyframes rl-blink { 50% { opacity: 0; } }
 @keyframes rl-hint { from { opacity: 0; } to { opacity: 0.75; } }
 @keyframes rl-field-in { from { opacity: 0; transform: scale(1.06) translateX(2%); } }
 @keyframes rl-drift { from { opacity: 0; transform: translateX(4vw); } }
 @keyframes rl-orbit-in { from { opacity: 0; transform: rotate(-140deg); } }
 @keyframes rl-arc-turn { from { transform: rotate(-90deg); } to { transform: rotate(90deg); } }
-@keyframes rl-spread { to { opacity: 0; letter-spacing: 0.9em; } }
+@keyframes rl-spread { to { opacity: 0; transform: scaleX(1.22); } }
 @keyframes rl-dim-in { from { opacity: 0; transform: translate(-6px, -50%); } }
 @keyframes rl-ink-in { from { color: var(--rl-muted); } }
 @keyframes rl-mk-hot { 0% { opacity: 0.3; } 1% { opacity: 1; background: var(--rl-accent); transform: scale(1.6); } 40% { background: var(--rl-accent); transform: none; } }
-@keyframes rl-panel-in { from { opacity: 0; clip-path: inset(0 0 100% 0); } to { opacity: 1; clip-path: inset(0); } }
+@keyframes rl-panel-in {
+  from { opacity: 0; clip-path: inset(0 0 100% 0); }
+  to { opacity: 1; clip-path: inset(0); }
+}
 @keyframes rl-wipe { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
 @keyframes rl-wipe-wide { from { clip-path: inset(-14px 100% -14px -10px); } to { clip-path: inset(-14px -10px -14px -10px); } }
 @keyframes rl-head-in { from { opacity: 0; transform: translateY(-8px); } }
 @keyframes rl-glint { from { background-position: -56px 0, 0 0; } 70%, to { background-position: calc(100% + 56px) 0, 0 0; } }
 @keyframes rl-tile-in { from { opacity: 0; transform: rotateY(-80deg) translateX(-6px); } }
-@keyframes rl-focus { from { opacity: 0; transform: scale(0.86); filter: blur(6px); } }
-@keyframes rl-scan { 0% { top: 0; opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { top: 100%; opacity: 0; } }
-@keyframes rl-hazard { to { background-position: 11.3px 0; } }
+@keyframes rl-focus { from { opacity: 0; transform: scale(0.86); } }
+@keyframes rl-scan { 0% { transform: translateY(0); opacity: 0; } 15% { opacity: 1; } 85% { opacity: 1; } 100% { transform: translateY(112px); opacity: 0; } }
+@keyframes rl-hazard { from { transform: translateX(0); } to { transform: translateX(11.3137px); } }
 @keyframes rl-stage-out { to { opacity: 0; transform: scale(1.015); } }
 @keyframes rl-seam {
   0% { opacity: 1; transform: scaleX(0); }
@@ -1446,7 +1511,7 @@
 @keyframes rl-door-up { to { transform: translateY(-101%); } }
 @keyframes rl-door-down { to { transform: translateY(101%); } }
 
-@property --rl-iris-s { syntax: '<number>'; inherits: true; initial-value: 0; }
+@property --rl-iris-s { syntax: '<number>'; inherits: false; initial-value: 0; }
 @keyframes rl-iris { from { --rl-iris-s: 0; } to { --rl-iris-s: var(--rl-iris-max); } }
 @keyframes rl-spin-rev { to { transform: rotate(-360deg); } }
 @keyframes rl-e-lead { 0% { opacity: 0; } 6%, 82% { opacity: 1; } 100% { opacity: 0; } }
